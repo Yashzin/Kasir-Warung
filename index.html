@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Kasir Warung</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: 'Segoe UI', sans-serif; background: #f5f5f5; }
+    header { background: #1a73e8; color: white; padding: 16px; text-align: center; }
+    header h1 { margin-bottom: 12px; font-size: 24px; }
+    nav { display: flex; justify-content: center; gap: 8px; }
+    nav button { background: rgba(255,255,255,0.2); border: none; color: white; padding: 8px 16px; border-radius: 20px; font-size: 14px; cursor: pointer; }
+    nav button.active { background: white; color: #1a73e8; font-weight: bold; }
+    .panel { display: none; padding: 16px; }
+    .panel.active { display: block; }
+    .cari-bar input, .list-semua-barang input, .form-barang input { width: 100%; padding: 12px; font-size: 16px; margin-bottom: 12px; border: 1px solid #ccc; border-radius: 8px; }
+    .list-barang { max-height: 300px; overflow-y: auto; background: white; border-radius: 8px; margin-bottom: 16px; }
+    .item-barang { padding: 12px; border-bottom: 1px solid #eee; display: flex; justify-content: space-between; align-items: center; }
+    .item-barang button { background: #1a73e8; color: white; border: none; padding: 8px 12px; border-radius: 6px; }
+    .keranjang { background: white; border-radius: 8px; padding: 16px; }
+    #listKeranjang li { display: flex; justify-content: space-between; padding: 8px 0; border-bottom: 1px solid #f0f0f0; }
+    .total { text-align: right; font-size: 18px; margin: 16px 0; }
+    #btnBayar { width: 100%; padding: 14px; background: #28a745; color: white; border: none; border-radius: 8px; font-size: 18px; font-weight: bold; cursor: pointer; }
+    #btnBayar:disabled { background: #aaa; }
+    .form-barang { background: white; padding: 16px; border-radius: 8px; margin-bottom: 20px; }
+    #btnSimpanBarang { width: 100%; padding: 12px; background: #1a73e8; color: white; border: none; border-radius: 8px; font-size: 16px; }
+  </style>
+</head>
+<body>
+  <div id="app">
+    <header>
+      <h1>🛒 Kasir Warung</h1>
+      <nav>
+        <button id="tabKasir" class="active">Kasir</button>
+        <button id="tabBarang">Data Barang</button>
+        <button id="tabLaporan">Laporan</button>
+      </nav>
+    </header>
+
+    <main id="panelKasir" class="panel active">
+      <div class="cari-bar"><input type="text" id="cariBarang" placeholder="Cari barang (nama/kode)..."></div>
+      <div id="hasilCari" class="list-barang"></div>
+      <div class="keranjang">
+        <h2>Keranjang</h2>
+        <ul id="listKeranjang"></ul>
+        <div class="total"><span>Total: <strong id="totalBayar">Rp0</strong></span></div>
+        <button id="btnBayar" disabled>💳 Bayar / Simpan Transaksi</button>
+      </div>
+    </main>
+
+    <main id="panelBarang" class="panel">
+      <div class="form-barang">
+        <h2>Tambah / Edit Barang</h2>
+        <input type="text" id="kodeBarang" placeholder="Kode Barang">
+        <input type="text" id="namaBarang" placeholder="Nama Barang">
+        <input type="number" id="hargaBarang" placeholder="Harga Jual" step="100">
+        <button id="btnSimpanBarang">Simpan Barang</button>
+      </div>
+      <div class="list-semua-barang">
+        <h2>Daftar Barang (<span id="jmlBarang">0</span>)</h2>
+        <input type="text" id="cariSemuaBarang" placeholder="Filter...">
+        <div id="daftarBarang" class="list-barang"></div>
+      </div>
+    </main>
+
+    <main id="panelLaporan" class="panel">
+      <h2>Laporan Penjualan Hari Ini</h2>
+      <button id="btnRefreshLaporan">🔄 Refresh</button>
+      <div id="laporanContainer"></div>
+    </main>
+  </div>
+
+  <script>
+    // DATABASE
+    function openDB() {
+      return new Promise((resolve, reject) => {
+        const request = indexedDB.open('KasirDB', 1);
+        request.onupgradeneeded = (e) => {
+          const db = e.target.result;
+          if (!db.objectStoreNames.contains('barang')) {
+            const store = db.createObjectStore('barang', { keyPath: 'kode' });
+            store.createIndex('nama', 'nama', { unique: false });
+          }
+          if (!db.objectStoreNames.contains('transaksi')) {
+            const store = db.createObjectStore('transaksi', { keyPath: 'id', autoIncrement: true });
+            store.createIndex('tanggal', 'tanggal', { unique: false });
+          }
+        };
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+    }
+
+    async function tambahBarang(barang) {
+      const db = await openDB();
+      const tx = db.transaction('barang', 'readwrite');
+      tx.objectStore('barang').put(barang);
+      return tx.done;
+    }
+
+    async function getSemuaBarang() {
+      const db = await openDB();
+      const tx = db.transaction('barang', 'readonly');
+      const req = tx.objectStore('barang').getAll();
+      return new Promise(r => { req.onsuccess = () => r(req.result); });
+    }
+
+    async function cariBarang(query) {
+      const db = await openDB();
+      const hasil = [];
+      const tx = db.transaction('barang', 'readonly');
+      const index = tx.objectStore('barang').index('nama');
+      const range = IDBKeyRange.bound(query, query + '\uffff');
+      return new Promise(resolve => {
+        index.openCursor(range).onsuccess = (e) => {
+          const cursor = e.target.result;
+          if (cursor) { hasil.push(cursor.value); cursor.continue(); }
+          else { resolve(hasil); }
+        };
+      });
+    }
+
+    async function simpanTransaksi(items, total) {
+      const db = await openDB();
+      const now = new Date();
+      const tx = db.transaction('transaksi', 'readwrite');
+      tx.objectStore('transaksi').add({
+        tanggal: now.toISOString().split('T')[0],
+        jam: now.toLocaleTimeString('id-ID'),
+        items, total
+      });
+      return tx.done;
+    }
+
+    async function getTransaksiHariIni() {
+      const db = await openDB();
+      const today = new Date().toISOString().split('T')[0];
+      const tx = db.transaction('transaksi', 'readonly');
+      const index = tx.objectStore('transaksi').index('tanggal');
+      return new Promise(r => {
+        index.getAll(IDBKeyRange.only(today)).onsuccess = (e) => r(e.target.result);
+      });
+    }
+
+    // UI
+    let keranjang = [];
+    document.addEventListener('DOMContentLoaded', () => {
+      // Tab navigation
+      const tabs = { kasir: document.getElementById('tabKasir'), barang: document.getElementById('tabBarang'), laporan: document.getElementById('tabLaporan') };
+      const panels = { kasir: document.getElementById('panelKasir'), barang: document.getElementById('panelBarang'), laporan: document.getElementById('panelLaporan') };
+      function setActiveTab(id) {
+        Object.keys(tabs).forEach(k => {
+          tabs[k].classList.toggle('active', k === id);
+          panels[k].classList.toggle('active', k === id);
+        });
+      }
+      tabs.kasir.onclick = () => setActiveTab('kasir');
+      tabs.barang.onclick = () => { setActiveTab('barang'); loadDaftarBarang(); };
+      tabs.laporan.onclick = () => { setActiveTab('laporan'); loadLaporan(); };
+
+      // Kasir
+      const cariInput = document.getElementById('cariBarang');
+      const hasilCari = document.getElementById('hasilCari');
+      const listKeranjang = document.getElementById('listKeranjang');
+      const totalBayar = document.getElementById('totalBayar');
+      const btnBayar = document.getElementById('btnBayar');
+
+      cariInput.oninput = async () => {
+        const q = cariInput.value.trim();
+        if (q.length < 2) { hasilCari.innerHTML = ''; return; }
+        const list = await cariBarang(q);
+        hasilCari.innerHTML = list.map(b => `<div class="item-barang"><span><strong>${b.kode}</strong> - ${b.nama} (Rp${b.harga.toLocaleString()})</span><button data-kode="${b.kode}">+ Keranjang</button></div>`).join('');
+        hasilCari.querySelectorAll('button').forEach(btn => {
+          btn.onclick = () => {
+            const brg = list.find(b => b.kode === btn.dataset.kode);
+            if (!brg) return;
+            const ada = keranjang.find(i => i.kode === brg.kode);
+            ada ? ada.qty++ : keranjang.push({ ...brg, qty: 1 });
+            renderKeranjang();
+          };
+        });
+      };
+
+      function renderKeranjang() {
+        listKeranjang.innerHTML = keranjang.map((item, i) => `<li><span>${item.nama} (x${item.qty})</span><span>Rp${(item.harga*item.qty).toLocaleString()} <button data-idx="${i}" style="background:red;color:white;border:none;border-radius:50%;width:24px;height:24px;">×</button></span></li>`).join('');
+        const total = keranjang.reduce((s, i) => s + i.harga*i.qty, 0);
+        totalBayar.textContent = 'Rp' + total.toLocaleString();
+        btnBayar.disabled = keranjang.length === 0;
+        listKeranjang.querySelectorAll('button').forEach(b => {
+          b.onclick = (e) => { e.stopPropagation(); keranjang.splice(parseInt(b.dataset.idx), 1); renderKeranjang(); };
+        });
+      }
+
+      btnBayar.onclick = async () => {
+        if (!keranjang.length) return;
+        const total = keranjang.reduce((s, i) => s + i.harga*i.qty, 0);
+        await simpanTransaksi(keranjang, total);
+        alert('Transaksi berhasil disimpan!');
+        keranjang = []; renderKeranjang();
+        cariInput.value = ''; hasilCari.innerHTML = '';
+      };
+
+      // Barang
+      const kodeIn = document.getElementById('kodeBarang');
+      const namaIn = document.getElementById('namaBarang');
+      const hargaIn = document.getElementById('hargaBarang');
+      document.getElementById('btnSimpanBarang').onclick = async () => {
+        const k = kodeIn.value.trim(), n = namaIn.value.trim(), h = parseInt(hargaIn.value);
+        if (!k || !n || isNaN(h)) return alert('Lengkapi data!');
+        await tambahBarang({ kode: k, nama: n, harga: h });
+        kodeIn.value = namaIn.value = hargaIn.value = '';
+        loadDaftarBarang();
+        alert('Barang disimpan!');
+      };
+      document.getElementById('cariSemuaBarang').oninput = () => loadDaftarBarang(document.getElementById('cariSemuaBarang').value.trim());
+
+      async function loadDaftarBarang(filter = '') {
+        let list = await getSemuaBarang();
+        if (filter) list = list.filter(b => b.nama.toLowerCase().includes(filter.toLowerCase()) || b.kode.includes(filter));
+        document.getElementById('jmlBarang').textContent = list.length;
+        document.getElementById('daftarBarang').innerHTML = list.map(b => `<div class="item-barang"><span>${b.kode} - ${b.nama} (Rp${b.harga.toLocaleString()})</span><button data-kode="${b.kode}" class="hapusBarang">🗑</button></div>`).join('');
+        document.querySelectorAll('.hapusBarang').forEach(btn => {
+          btn.onclick = async () => {
+            const db = await openDB();
+            const tx = db.transaction('barang', 'readwrite');
+            tx.objectStore('barang').delete(btn.dataset.kode);
+            await tx.done;
+            loadDaftarBarang();
+          };
+        });
+      }
+
+      // Laporan
+      document.getElementById('btnRefreshLaporan').onclick = loadLaporan;
+      async function loadLaporan() {
+        const list = await getTransaksiHariIni();
+        const cont = document.getElementById('laporanContainer');
+        if (!list.length) { cont.innerHTML = '<p>Belum ada transaksi hari ini.</p>'; return; }
+        let html = '<ul>', total = 0;
+        list.forEach(t => {
+          html += `<li><strong>${t.jam}</strong> - ${t.items.length} item, Total: Rp${t.total.toLocaleString()}<br>`;
+          t.items.forEach(i => html += `&nbsp;&nbsp;${i.nama} x${i.qty} @Rp${i.harga}<br>`);
+          html += '</li>';
+          total += t.total;
+        });
+        html += '</ul><p><strong>Total Hari Ini: Rp' + total.toLocaleString() + '</strong></p>';
+        cont.innerHTML = html;
+      }
+      loadDaftarBarang();
+    });
+  </script>
+</body>
+</html>
